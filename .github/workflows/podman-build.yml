@@ -49,6 +49,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # FROM images in ghcr.io may be private (e.g. ghcr.io/etsvthor/laravel); the calling repo
+      # needs Read access under the package's "Manage Actions access". Logged out after the job.
+      - uses: redhat-actions/podman-login@v2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - id: meta
         uses: docker/metadata-action@v6
         with:
