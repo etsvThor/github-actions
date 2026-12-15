@@ -1,7 +1,7 @@
 name: Laravel Browser Tests
 
-# Like laravel-tests.yml, but also installs the Node dependencies and Chromium for Pest browser tests (Playwright),
-# and keeps the screenshots of failed tests as an artifact.
+# Like laravel-tests.yml, but runs in the laravel-browser-ci image (with the system libraries of Chromium), installs the
+# Node dependencies and Chromium for Pest browser tests (Playwright), and keeps the screenshots of failed tests.
 
 on:
   workflow_call:
@@ -49,15 +49,21 @@ jobs:
   laravel-browser-tests:
     runs-on: [ "self-hosted", "brokkr"]
     container:
-      image: ghcr.io/etsvthor/laravel-ci:${{ inputs.php-version }}
+      image: ghcr.io/etsvthor/laravel-browser-ci:${{ inputs.php-version }}
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       env:
         COMPOSER_CACHE_DIR: /composer-cache
-      # Composer cache shared by all repos on the runner host; Composer prunes it itself (cache-ttl, cache-files-maxsize).
+        NPM_CONFIG_CACHE: /npm-cache
+        PLAYWRIGHT_BROWSERS_PATH: /playwright-browsers
+        # Playwright would remove the browsers that no project in this container uses, which are those of other repos.
+        PLAYWRIGHT_SKIP_BROWSER_GC: 1
+      # Caches shared by all repos on the runner host; Composer prunes its cache itself (cache-ttl, cache-files-maxsize).
       volumes:
         - /mnt/github-runners-cache/composer:/composer-cache
+        - /mnt/github-runners-cache/npm:/npm-cache
+        - /mnt/github-runners-cache/playwright:/playwright-browsers
 
     steps:
       - name: Install extensions
@@ -86,23 +92,31 @@ jobs:
       - name: Copy .env.ci to .env
         run: php -r "file_exists('.env') || copy('.env.ci', '.env');"
       - name: Install Dependencies
-        run: |
-          composer install --no-interaction --no-scripts --no-progress --prefer-dist
-          npm ci --no-audit --no-fund
+        run: composer install --no-interaction --no-scripts --no-progress --prefer-dist
+      # node_modules only changes with package-lock.json, so it is reused until the lock file changes.
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Node dependencies
+        if: ${{ steps.node-modules.outputs.cache-hit != 'true' }}
+        run: npm ci --no-audit --no-fund --prefer-offline
       - name: Generate key
         if: ${{ inputs.generate-key }}
         run: php artisan key:generate
       - name: Build assets
         if: ${{ inputs.build-command != '' }}
         run: ${{ inputs.build-command }}
-      # Chromium and its system libraries, in the version that matches the project's Playwright.
+      # The Chromium of the project's Playwright version; only downloaded when the shared cache doesn't have it yet.
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
       - name: Execute browser tests
         run: ${{ inputs.test-command }}
       - name: Keep screenshots of failed tests
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: browser-screenshots
           path: ${{ inputs.screenshots-path }}
