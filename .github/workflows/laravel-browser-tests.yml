@@ -56,14 +56,12 @@ jobs:
       env:
         COMPOSER_CACHE_DIR: /composer-cache
         NPM_CONFIG_CACHE: /npm-cache
-        PLAYWRIGHT_BROWSERS_PATH: /playwright-browsers
         # Playwright would remove the browsers that no project in this container uses, which are those of other repos.
         PLAYWRIGHT_SKIP_BROWSER_GC: 1
       # Caches shared by all repos on the runner host; Composer prunes its cache itself (cache-ttl, cache-files-maxsize).
       volumes:
         - /mnt/github-runners-cache/composer:/composer-cache
         - /mnt/github-runners-cache/npm:/npm-cache
-        - /mnt/github-runners-cache/playwright:/playwright-browsers
 
     steps:
       - name: Install extensions
@@ -111,7 +109,10 @@ jobs:
         run: ${{ inputs.build-command }}
       # The Chromium of the project's Playwright version; only downloaded when the shared cache doesn't have it yet.
       - name: Install Chromium
-        run: npx playwright install chromium
+        run: |
+          # The runner's tool cache persists between jobs and, unlike the mounted caches, allows running executables.
+          echo "PLAYWRIGHT_BROWSERS_PATH=$RUNNER_TOOL_CACHE/playwright" >> "$GITHUB_ENV"
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TOOL_CACHE/playwright" npx playwright install chromium
       - name: Execute browser tests
         run: ${{ inputs.test-command }}
       - name: Keep screenshots of failed tests
