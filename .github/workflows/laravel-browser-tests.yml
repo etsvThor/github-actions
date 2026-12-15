@@ -1,0 +1,123 @@
+name: Laravel Browser Tests
+
+# Like laravel-tests.yml, but runs in the laravel-browser-ci image (with the system libraries of Chromium), installs the
+# Node dependencies and Chromium for Pest browser tests (Playwright), and keeps the screenshots of failed tests.
+
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        required: true
+        type: string
+      php-extensions:
+        required: false
+        type: string
+        default: '[]'
+      extensions:
+        required: false
+        type: string
+        default: '[]'
+      generate-key:
+        required: false
+        type: boolean
+        default: true
+      database:
+        description: 'Start the MariaDB bundled in the laravel-ci image (host "mysql", user root, password test, database test).'
+        required: false
+        type: boolean
+        default: true
+      build-command:
+        description: 'Prepares the assets before the tests, like "npm run build" or "php artisan filament:assets".'
+        required: false
+        type: string
+        default: 'npm run build'
+      test-command:
+        required: false
+        type: string
+        default: 'vendor/bin/pest tests/Browser'
+      screenshots-path:
+        description: 'Where the tests store screenshots of failures; uploaded as an artifact when the job fails.'
+        required: false
+        type: string
+        default: 'tests/Browser/Screenshots'
+
+concurrency:
+  group: ${{ github.workflow }}-browser-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  laravel-browser-tests:
+    runs-on: [ "self-hosted", "brokkr"]
+    container:
+      image: ghcr.io/etsvthor/laravel-browser-ci:${{ inputs.php-version }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      env:
+        COMPOSER_CACHE_DIR: /composer-cache
+        NPM_CONFIG_CACHE: /npm-cache
+        PLAYWRIGHT_BROWSERS_PATH: /playwright-browsers
+        # Playwright would remove the browsers that no project in this container uses, which are those of other repos.
+        PLAYWRIGHT_SKIP_BROWSER_GC: 1
+      # Caches shared by all repos on the runner host; Composer prunes its cache itself (cache-ttl, cache-files-maxsize).
+      volumes:
+        - /mnt/github-runners-cache/composer:/composer-cache
+        - /mnt/github-runners-cache/npm:/npm-cache
+        - /mnt/github-runners-cache/playwright:/playwright-browsers
+
+    steps:
+      - name: Install extensions
+        if: ${{ inputs.extensions != '[]' || inputs.php-extensions != '[]' }}
+        env:
+          EXTENSIONS: ${{ join(fromJSON(inputs.extensions), ' ') }}
+          PHP_EXTENSIONS: ${{ join(fromJSON(inputs.php-extensions), ' ') }}
+          PHP_VERSION: ${{ inputs.php-version }}
+        run: |
+          # The laravel-ci image already ships the common extensions; only install what is missing.
+          missing=""
+          for package in $EXTENSIONS; do
+            dpkg -s "$package" >/dev/null 2>&1 || missing="$missing $package"
+          done
+          for extension in $PHP_EXTENSIONS; do
+            php -m | grep -qix "$extension" || missing="$missing php$PHP_VERSION-$extension"
+          done
+          if [ -n "$missing" ]; then
+            apt-get update --allow-releaseinfo-change
+            apt-get install -y $missing
+          fi
+      - name: Start database
+        if: ${{ inputs.database }}
+        run: ci-db-start
+      - uses: actions/checkout@v7
+      - name: Copy .env.ci to .env
+        run: php -r "file_exists('.env') || copy('.env.ci', '.env');"
+      - name: Install Dependencies
+        run: composer install --no-interaction --no-scripts --no-progress --prefer-dist
+      # node_modules only changes with package-lock.json, so it is reused until the lock file changes.
+      - name: Restore node_modules
+        id: node-modules
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Node dependencies
+        if: ${{ steps.node-modules.outputs.cache-hit != 'true' }}
+        run: npm ci --no-audit --no-fund --prefer-offline
+      - name: Generate key
+        if: ${{ inputs.generate-key }}
+        run: php artisan key:generate
+      - name: Build assets
+        if: ${{ inputs.build-command != '' }}
+        run: ${{ inputs.build-command }}
+      # The Chromium of the project's Playwright version; only downloaded when the shared cache doesn't have it yet.
+      - name: Install Chromium
+        run: npx playwright install chromium
+      - name: Execute browser tests
+        run: ${{ inputs.test-command }}
+      - name: Keep screenshots of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-screenshots
+          path: ${{ inputs.screenshots-path }}
+          if-no-files-found: ignore

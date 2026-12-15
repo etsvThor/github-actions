@@ -5,7 +5,7 @@ ARG PHP_VERSION
 ENV DEBIAN_FRONTEND=noninteractive
 
 # imagick, gd and poppler-utils cover every extensions/php-extensions input in use.
-RUN apt-get update \
+RUN apt-get update --allow-releaseinfo-change-label \
  && apt-get install -y --no-install-recommends \
       mariadb-server \
       poppler-utils \
